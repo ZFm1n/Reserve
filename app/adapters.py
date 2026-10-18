@@ -169,15 +169,16 @@ def classify_failure(resp) -> Tuple[str, str]:
     """把下单失败分类，决定「要不要继续重试」。
 
     返回 (kind, message)，kind 取值：
-      "success"   —— 成功
       "transient" —— 暂时性，等一会儿重试可能成功（时间窗口没到、被别人抢先）
-      "permanent" —— 确定性失败，重试无意义（没登录、座位不存在、参数错）
+      "relogin"   —— 会话失效，**重新登录就能恢复**（不算永久失败）
+      "permanent" —— 确定性失败，重试无意义（参数错、座位不存在、接口不存在）
 
     实测错误码：
       code 0   成功
       code 1   「不在提前预约时间范围内」/「该时段已被预约」→ 可重试
       code 100 请求参数错误 → 重试无用
-      code 300 用户未登录   → 重试无用（要先重新登录）
+      code 300 用户未登录   → **重新登录可恢复**
+                （旧版本把它当永久失败，导致定时开抢时 token 过期就直接放弃）
     """
     t = resp.text or ""
     if resp.status == 0:
@@ -196,25 +197,34 @@ def classify_failure(resp) -> Tuple[str, str]:
         message = t[:200]
     code = j.get("code") if isinstance(j, dict) else None
 
+    def _is_auth_problem(msg: str) -> bool:
+        return ("未登录" in msg) or ("重新登录" in msg) or ("登录已过期" in msg)
+
     # 可用错误码直接判定，最可靠
-    if code in (100, 300):
-        return "permanent", message
+    if code == 300:
+        return "relogin", message          # 未登录 -> 重登即可恢复
+    if code == 100:
+        return "permanent", message        # 请求参数错误 -> 硬失败
     if code == 1:
         # code=1 既可能是「时间窗口没到」也可能是「参数错」，看文字
         for kw in ("不在提前预约时间范围", "时间范围", "已被预约", "已被占用",
                    "请求频繁", "稍后重试"):
             if kw in message:
                 return "transient", message
-        for kw in ("参数", "不存在", "未登录", "权限"):
+        if _is_auth_problem(message):
+            return "relogin", message
+        for kw in ("参数", "不存在", "权限"):
             if kw in message:
                 return "permanent", message
         return "transient", message
 
-    # code 为其它值或缺失：按文字判断
+    # code 为其它值或缺失：先判会话，再按文字判断
+    if _is_auth_problem(message):
+        return "relogin", message
     for kw in ("不在提前预约时间范围", "已被预约", "已被占用", "请求频繁", "稍后重试"):
         if kw in message:
             return "transient", message
-    for kw in ("用户未登录", "请重新登录", "参数错误", "不存在", "无权限", "权限不足"):
+    for kw in ("参数错误", "不存在", "无权限", "权限不足"):
         if kw in message:
             return "permanent", message
     return "transient", message       # 未知错误按可重试处理

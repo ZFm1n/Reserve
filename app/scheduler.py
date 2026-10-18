@@ -279,15 +279,79 @@ class Scheduler:
 
     _cached_cfg: Optional[Dict[str, Any]] = None
 
+    def _sync_session(self, cfg: Dict[str, Any], ad) -> None:
+        """把适配器里最新的 token / cookie / accNo 写回 cfg。
+
+        重登之后必须同步，否则后续重试还在用旧 token。
+        """
+        s = cfg.setdefault("session", {})
+        tok = ad.client.extra_headers.get("token")
+        if tok:
+            s["token"] = tok
+        try:
+            ck = ad.client.cookie_header()
+            if ck:
+                s["cookie"] = ck
+        except Exception:
+            pass
+        acc = (ad.cfg.get("session") or {}).get("acc_no")
+        if acc is not None:
+            s["acc_no"] = acc
+        if acc is not None:
+            cfg["_login_cache"] = {"user_id": acc}
+
+    def _refresh_session(self, cfg: Dict[str, Any], ad, announce: bool = False) -> bool:
+        """开抢前校验并刷新会话。返回是否确认有效。
+
+        用 ensure_session()：先尝试复用 token，再用轻量接口验证，
+        失效会**自动强制重新登录**。
+        这样用户在点「开始定时」之后**不需要任何手动操作**。
+        （旧逻辑只在 token 完全为空时才登录，导致沿用几十分钟前的旧 token，
+          开抢瞬间被服务器判为「用户未登录」。）
+        """
+        s = cfg.get("session") or {}
+        if not s.get("auto_login", True):
+            return True
+        if announce:
+            self._set(last_message="校验登录会话")
+        ok = False
+        try:
+            ok = bool(ad.ensure_session())
+        except Exception as e:
+            self.log("WARN", f"会话校验异常: {e!r}")
+            ok = False
+        ad.apply_session()
+        self._sync_session(cfg, ad)
+        if ok:
+            if announce:
+                self.log("INFO", "会话有效，准备开抢")
+        else:
+            self.log("WARN", "会话校验未通过，仍尝试下单"
+                             "（若服务器返回未登录，会自动重新登录后重试）")
+        return ok
+
     def _attempt_loop(self, cfg: Dict[str, Any], sch: Dict[str, Any],
                       slot_override: str = "") -> bool:
         """发送预约请求。
 
-        按要求改了策略：
-        - **不高频轰炸**：间隔默认 3 秒（retry_interval_ms），不是 300ms
-        - **次数有限**：最多 retry_max 次重试（默认 3 次），或 retry_timeout_s 到点
-        - **成功立即停止**：一收到成功就返回，不再发任何请求
+        策略：
+        - **开抢时重新读取配置**：不再用「点开始定时」那一刻的快照
+          （快照里的 token 早已过期，这就是「到点了却报未登录」的直接原因）。
+        - **开抢前自动刷新会话**：强制校验 token，失效自动重登，
+          用户在定时之后不需要任何手动操作。
+        - **会话失效可自动恢复**：服务器回「用户未登录」不算致命错误，
+          重新登录后继续重试。
+        - **成功立即停止**：一收到成功就返回，不再发任何请求。
         """
+        # ★ 重新读配置：定时启动后用户可能改过账号/座位，且 token 可能已过期
+        try:
+            fresh = self._load_cfg()
+            if isinstance(fresh, dict) and fresh:
+                cfg = fresh
+                sch = cfg.get("schedule") or sch
+        except Exception as e:
+            self.log("WARN", f"重新读取配置失败，沿用启动时的配置: {e!r}")
+
         retry = bool(sch.get("retry", True))
         # 重试间隔可配置。默认 2 秒 —— 够贴近「时间窗口刚开放」的瞬间，
         # 又不至于高频轰炸服务器。配置里写多小就用多小（去掉硬下限）。
@@ -303,12 +367,17 @@ class Scheduler:
         ad = adapters.build(cfg, client, self.log)
         ad.apply_session()
 
-        # 若没预热过，先登录一次
-        s = cfg.get("session") or {}
-        if (s.get("auto_login", True) and not client.extra_headers.get("token")
-                and not (cfg.get("_login_cache"))):
-            self._login_only(cfg)
-            ad.apply_session()
+        # ★ 开抢前刷新会话（不再依赖「token 为空才登录」这个条件）
+        self._refresh_session(cfg, ad, announce=True)
+
+        def _stop_now() -> bool:
+            """到点/被手动停止时返回 True。"""
+            if self._stop.is_set():
+                return True
+            if deadline is not None and time.time() >= deadline:
+                self.log("WARN", f"已达重试超时（{timeout_s:.0f} 秒），停止发送请求")
+                return True
+            return False
 
         while True:
             attempts += 1
@@ -320,14 +389,34 @@ class Scheduler:
                 self.log("SUCCESS", f"预约成功（第 {attempts} 次）: {msg}，已停止发送请求")
                 return True
 
-            # 确定性失败（未登录 / 参数错 / 座位不存在）—— 重试无意义，立刻放弃
+            kind = detail.get("kind") or "transient"
+
+            # ★ 会话失效：重新登录后立刻重试，且**不消耗重试次数**
+            if kind == "relogin":
+                self.log("WARN", f"第 {attempts} 次：会话失效（{msg}），正在重新登录")
+                self._set(last_message=f"第 {attempts} 次：会话失效，正在重新登录")
+                ok_login, msg_login = False, ""
+                try:
+                    ok_login, msg_login, _d = ad.login(force=True)
+                except Exception as e:
+                    msg_login = repr(e)
+                if ok_login:
+                    ad.apply_session()
+                    self._sync_session(cfg, ad)
+                    self.log("INFO", "重新登录成功，继续尝试下单")
+                    attempts -= 1          # 重登不算一次业务重试
+                    if self._stop.wait(interval) or _stop_now():
+                        return False
+                    continue
+                self.log("ERROR", f"重新登录失败: {msg_login}")
+                # 登录都失败：走普通重试逻辑，靠 retry_max / 超时兜底
+
+            # 确定性失败（参数错 / 座位不存在 / 接口不存在）—— 重试无意义
             if detail.get("fatal"):
                 self.log("ERROR", f"不可重试的错误，已停止: {msg}")
                 self._set(status="failed")
                 return False
 
-            # 时间窗口没到 / 被抢先 —— 属于可重试
-            kind = detail.get("kind") or "transient"
             self.log("INFO", f"第 {attempts} 次未成功（{kind}），准备重试: {msg[:80]}")
 
             if not retry or self._stop.is_set():
@@ -341,7 +430,8 @@ class Scheduler:
 
             # 服务器若给了「还要等多久」，就睡够再试；否则用配置间隔
             wait = float(detail.get("retry_after_s") or 0)
-            time.sleep(max(interval, min(wait, 300.0)))
+            if self._stop.wait(max(interval, min(wait, 300.0))):
+                return False
 
     def _once_safe(self):
         try:
@@ -349,7 +439,22 @@ class Scheduler:
             client = self._client(cfg)
             ad = adapters.build(cfg, client, self.log)
             ad.apply_session()
+            # 先校验会话，避免用过期 token 下单
+            self._refresh_session(cfg, ad)
             ok, msg, detail = ad.reserve(self._once_slot or "")
+            # 会话失效：重登后再试一次（手动触发时只补一次，避免连点造成登录风暴）
+            if (not ok) and (detail.get("kind") == "relogin"):
+                self.log("WARN", f"会话失效（{msg}），重新登录后重试一次")
+                try:
+                    ok_login, msg_login, _d = ad.login(force=True)
+                except Exception as e:
+                    ok_login, msg_login = False, repr(e)
+                if ok_login:
+                    ad.apply_session()
+                    self._sync_session(cfg, ad)
+                    ok, msg, detail = ad.reserve(self._once_slot or "")
+                else:
+                    self.log("ERROR", f"重新登录失败: {msg_login}")
             self._set(status="success" if ok else "failed",
                       attempts=self.state.get("attempts", 0) + 1,
                       last_message=f"立即执行: {msg}",
