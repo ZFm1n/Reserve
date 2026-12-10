@@ -8,7 +8,7 @@
 
 ## 下载 Windows 版
 
-[**下载 Reserve.exe（Windows 单文件版）**](https://github.com/ZFmin408/Reserve/raw/main/dist/Reserve.exe)
+[**下载 Reserve.exe（Windows 单文件版）**](https://github.com/ZFm1n/Reserve/raw/main/dist/Reserve.exe)
 
 - 无需安装 Python，下载后双击即可运行
 - 服务器地址已预填，首次打开只需填写学号和密码
@@ -57,7 +57,7 @@ exe 是单文件版本，不需要另外下载依赖，也不需要安装 Python
 #### 1. 克隆仓库
 
 ```powershell
-git clone https://github.com/ZFmin408/Reserve.git
+git clone https://github.com/ZFm1n/Reserve.git
 cd Reserve
 ```
 
