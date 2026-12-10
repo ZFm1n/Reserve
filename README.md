@@ -6,6 +6,17 @@
 
 > 本项目目前主要适配 IC 空间预约系统。不同学校的接口字段和预约规则可能不同，其他学校的系统不保证可以直接使用。
 
+## 下载 Windows 版
+
+[**下载 Reserve.exe（Windows 单文件版）**](https://github.com/ZFmin408/Reserve/raw/main/dist/Reserve.exe)
+
+- 无需安装 Python，下载后双击即可运行
+- 服务器地址已预填，首次打开只需填写学号和密码
+- 文件大小约 9.1 MB
+- SHA256：`4C5DE25CD6F9AA52EC52BE68717DCDCBC033C1B2633EF10E880DC6B0FC55AC65`
+
+> 程序当前没有购买 Windows 代码签名证书。如果系统显示 SmartScreen 提示，请先确认文件来自本仓库，再选择“更多信息 → 仍要运行”。
+
 ## 功能
 
 - 在浏览器中完成登录、选择座位和设置预约
@@ -31,7 +42,19 @@
 
 ## 快速开始
 
-### 1. 克隆仓库
+### 方式一：直接使用 Windows 版（推荐）
+
+1. 点击上方的 **下载 Reserve.exe**；
+2. 双击下载完成的 `Reserve.exe`；
+3. 等待浏览器自动打开；
+4. 填写学号和密码，点击“登录检测”；
+5. 按下方“使用步骤”选择自习室、座位和预约时段。
+
+exe 是单文件版本，不需要另外下载依赖，也不需要安装 Python。运行期间请保持命令行窗口打开，关闭窗口后定时任务会一起退出。
+
+### 方式二：从源码运行
+
+#### 1. 克隆仓库
 
 ```powershell
 git clone https://github.com/ZFmin408/Reserve.git
@@ -40,7 +63,7 @@ cd Reserve
 
 如果电脑没有安装 Git，也可以在 GitHub 页面点击 **Code → Download ZIP**，解压后进入项目目录。
 
-### 2. 启动程序
+#### 2. 启动程序
 
 Windows 下可以直接双击：
 

@@ -17,6 +17,11 @@ build/
 dist/
 *.manifest
 
+# ---- publish the standalone Windows build from the GitHub homepage ----
+!dist/
+dist/*
+!dist/Reserve.exe
+
 # ---- local environment ----
 .venv/
 venv/
