@@ -497,7 +497,9 @@ class Handler(BaseHTTPRequestHandler):
                                    "version": "1.0.0"})
             return self._static(path.lstrip("/"))
         except Exception:
-            log("ERROR", traceback.format_exc(limit=3))
+            # 完整堆栈：以前写成 limit=3，把真正出错的那一帧截掉了，
+            # 导致 500 之后只能看到上三层，排查不到根因。
+            log("ERROR", traceback.format_exc())
             return self._json({"ok": False, "message": "服务器内部错误，见日志"}, 500)
 
     def do_POST(self):
@@ -563,7 +565,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True})
             return self._json({"ok": False, "message": "未知接口"}, 404)
         except Exception:
-            log("ERROR", traceback.format_exc(limit=3))
+            log("ERROR", traceback.format_exc())
             return self._json({"ok": False, "message": "服务器内部错误，见日志"}, 500)
 
     def _static(self, rel: str):

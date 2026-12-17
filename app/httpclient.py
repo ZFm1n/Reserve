@@ -62,7 +62,13 @@ class Client:
         self.last: Optional[Response] = None
         ctx = None
         if not verify_tls:
-            ctx = ssl.create_default_context()
+            # 不校验证书时**不要**调 ssl.create_default_context()：
+            # 它会去加载系统 CA 证书库，在某些打包环境（如用 Python 3.12
+            # 打的 exe）里会抛 FileNotFoundError: [Errno 2] No such file or
+            # directory，导致所有走 Client 的接口直接 500。
+            # 这里本来就把 check_hostname / verify_mode 设成不校验，
+            # 直接用裸的 SSLContext 即可，不需要任何证书文件。
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
         self._ctx = ctx

@@ -55,7 +55,12 @@ def main() -> int:
     print()
     print("  --- 危险路径检查 ---")
     bad_path = []
+    # dist/Reserve.exe 是**有意**提交的（用于在 GitHub 上直接下载 exe），
+    # 所以单独放行；除此之外 dist/ 下的其它东西仍不该提交。
+    ALLOWED_PATHS = {"dist/Reserve.exe"}
     for f in files:
+        if f in ALLOWED_PATHS:
+            continue
         if f in FORBIDDEN_PATHS or f.startswith(("logs/", "dist/", "__pycache__/")):
             bad_path.append(f)
     if bad_path:
